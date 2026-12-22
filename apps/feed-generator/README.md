@@ -17,12 +17,14 @@ Setting `TRENDING_PER_SPECIES=true` also defines/serves a trending feed per spec
 
 One process runs eight things:
 
-1. **Label sync** - polls each realm's Ozone labeler `com.atproto.label.queryLabels`
-   (`uriPatterns=*`) every 60s, keeping the `account_label` table and an in-memory DID set
-   in sync, honoring `neg` retractions. Label values are normalized (`Red_Panda` ->
-   `red-panda`) to match `@sonasky/labels-def` ids. Per-realm cursor in Redis
-   (`feeds:labels:cursor:<realm>`). (The `subscribeLabels` websocket firehose on these Ozone
-   instances is missing history, so polling is used instead.)
+1. **Label sync** - subscribes to each realm's Ozone labeler via
+   `com.atproto.label.subscribeLabels`, keeping the `account_label` table and an in-memory
+   DID set in sync, honoring `neg` retractions. Label values are normalized (`Red_Panda` ->
+   `red-panda`) to match `@sonasky/labels-def` ids. Per-realm stream seq in Redis
+   (`feeds:labels:seq:<realm>`); with none saved it replays the labeler's full history.
+   Startup waits (up to 2 min) for each realm's backlog to be applied before the
+   post/interaction streams start. If a labeler errors mid-replay, the progress so far is
+   kept and the stream reconnects from the last applied seq with backoff.
 2. **Post stream consumer** - reads the main `app.bsky.feed.post` Jetstream firehose and
    stores every post whose author is a currently-labeled account. Cursor in Redis
    (`feeds:jetstream:cursor`). Only posts seen after an account is known to be labeled are
