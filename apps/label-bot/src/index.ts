@@ -27,6 +27,10 @@ const saveJetstreamCursor = async () => {
   }
 };
 
+process.on("unhandledRejection", (reason) => {
+  console.error("Unhandled rejection:", reason);
+});
+
 const jetstreamCursorSaveInterval = setInterval(saveJetstreamCursor, jetstreamCursorSaveIntervalMs);
 
 for (const signal of ["SIGINT", "SIGTERM"] as const) {
@@ -65,41 +69,40 @@ const emitLabel = async ({ realm, did, create = [], negate = [] }: EmitLabelOpti
 const likeCacheKey = (rkey: string) => `like:${rkey}`;
 
 jetstream.onCreate("app.bsky.feed.like", async (event) => {
-  if (!isSonaskyScoped({ postUri: event.commit.record.subject.uri })) {
-    return;
-  }
-  console.log(`New like: ${JSON.stringify(event)}`);
-  const label = getLabeler({
-    postUri: event.commit.record.subject.uri,
-  });
-  if (label) {
-    await emitLabel({ realm: label.realm, did: event.did, create: [label.id] });
-    await redis.set(
-      likeCacheKey(event.commit.rkey),
-      JSON.stringify({ did: event.did, subject: event.commit.record.subject }),
-    );
+  try {
+    // Jetstream doesn't validate record shapes?; don't trust the types.
+    const subject = event.commit.record?.subject as { uri?: unknown; cid?: unknown } | undefined;
+    const postUri = subject?.uri;
+    if (typeof postUri !== "string" || !isSonaskyScoped({ postUri })) {
+      return;
+    }
+    console.log(`New like: ${JSON.stringify(event)}`);
+    const label = getLabeler({ postUri });
+    if (label) {
+      await emitLabel({ realm: label.realm, did: event.did, create: [label.id] });
+      await redis.set(likeCacheKey(event.commit.rkey), JSON.stringify({ did: event.did, subject }));
+    }
+  } catch (error) {
+    console.error(`Failed to handle like create ${event.did}/${event.commit.rkey}:`, error);
   }
 });
 
 jetstream.onDelete("app.bsky.feed.like", async (event) => {
-  const cached = await redis.getdel(likeCacheKey(event.commit.rkey));
-  if (!cached) {
-    return;
+  try {
+    const cached = await redis.getdel(likeCacheKey(event.commit.rkey));
+    if (!cached) {
+      return;
+    }
+    const { did, subject } = JSON.parse(cached) as { did: string; subject?: { uri?: unknown } };
+    const postUri = subject?.uri;
+    const label = typeof postUri === "string" ? getLabeler({ postUri }) : undefined;
+    if (label) {
+      await emitLabel({ realm: label.realm, did: event.did, negate: [label.id] });
+    }
+    console.log(`Deleted like: ${JSON.stringify(event)} for ${JSON.stringify({ did, subject })}`);
+  } catch (error) {
+    console.error(`Failed to handle like delete ${event.did}/${event.commit.rkey}:`, error);
   }
-  const { did, subject } = JSON.parse(cached);
-  const label = getLabeler({
-    postUri: (
-      subject as {
-        cid: string;
-        uri: string;
-        $type?: "com.atproto.repo.strongRef" | undefined;
-      }
-    ).uri,
-  });
-  if (label) {
-    await emitLabel({ realm: label.realm, did: event.did, negate: [label.id] });
-  }
-  console.log(`Deleted like: ${JSON.stringify(event)} for ${JSON.stringify({ did, subject })}`);
 });
 
 const refSheetLabelId = "sonasky-ref-sheet-user";
